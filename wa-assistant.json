@@ -1,0 +1,895 @@
+{
+  "name": "Asisten Pribadi WA (WAHA + OpenClaw)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Asisten Pribadi WA\nWAHA → n8n → OpenClaw (atau Gemini) → MySQL `wa_assistant`.\nKonfigurasi (nomor, sesi WAHA, OTAK, model) ada di node **Konfigurasi**.\nKode dibangun dari `~/project/wa-assistant-n8n/src` (node build.js) — lihat PANDUAN.md.",
+        "height": 200,
+        "width": 420
+      },
+      "id": "428739e3-b3d9-4ba3-bfcb-4a364675bb93",
+      "name": "Catatan",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -260,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "wa-assistant",
+        "authentication": "headerAuth",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "cd9001e7-c338-4518-b211-0dc30b9bb688",
+      "name": "Webhook WAHA",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "55c43603-9739-4f2d-a3bb-befd47979d96",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CHANGE_ME",
+          "name": "WAHA Webhook Secret"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "a5528232-112e-4a3d-9faa-9e44d1ef12c1",
+      "name": "Tiap Menit",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===== KONFIGURASI (edit di sini, lalu Save & Publish) =====\nconst CONFIG = {\n  // Pengguna yang boleh memakai bot. nomor = format internasional tanpa + (62...).\n  // lid = ID \"@lid\" WhatsApp (opsional, isi bila pesan masuk memakai @lid — lihat PANDUAN bagian 5).\n  USERS: [\n    { id: 'ervik', nama: 'Ervik', nomor: '628XXXXXXXXXX', lid: '' },\n  ],\n  WAHA_URL: 'http://<IP_SERVER>:3000',\n  WAHA_SESSION: 'session_XXXX',\n  // OTAK = 'openclaw' (gateway OpenClaw di <SERVER>) atau 'gemini' (langsung ke Google AI Studio)\n  OTAK: 'openclaw',\n  // MODE_CHAT (khusus OTAK openclaw):\n  //   'longgar' = ngobrol bebas seperti Claude/Gemini + pengingat/catatan tetap otomatis dari kalimat biasa\n  //   'murni'   = chat murni; pengingat/catatan hanya lewat perintah /ingat ... atau /catat ...\n  MODE_CHAT: 'longgar',\n  // OpenClaw: endpoint OpenAI-compatible. Token = credential n8n \"OpenClaw Gateway\" (Header Auth).\n  // model \"openclaw/default\" = agent default (model asli diatur di OpenClaw, mis. bykitsune/claude-haiku-4.5).\n  OPENCLAW_URL: 'http://<IP_SERVER>:18789',\n  OPENCLAW_MODEL: 'openclaw/default',\n  // Model Gemini (dipakai bila OTAK = 'gemini'): agen = utama, cadangan = bila utama 429/5xx/404\n  MODELS: { agen: 'gemini-3.5-flash-lite', cadangan: 'gemini-2.5-flash' },\n  NAMA_BOT: 'Ervik Bot',\n  // Template pengingat absen (dipilih acak, tanpa AI)\n  ABSEN: [\n    '⏰ Selamat pagi, {nama}! Jangan lupa *absen berangkat* ya 🙏',\n    '☀️ Pagi, {nama}! Sudah *absen berangkat* belum? Yuk absen dulu.',\n    '📍 Reminder: *absen berangkat* hari {hari} 😊',\n    '🕙 Jam 10.00 — waktunya *absen berangkat*, {nama}!',\n  ],\n};\n// ===== AKHIR KONFIGURASI =====\n// Teruskan konfigurasi + data pemicu ke node berikutnya\nconst j = $input.first().json;\nreturn [{ json: { CONFIG, dariWebhook: !!(j.body || j.headers), input: j } }];\n"
+      },
+      "id": "47eeb8fc-3fa6-4b99-9831-69ab10a6abaf",
+      "name": "Konfigurasi",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "2c73befc-bf0c-4915-a288-bc50fee78346",
+              "leftValue": "={{ $json.dariWebhook }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "1a25bc69-ba30-42e5-98a1-d02228d62f36",
+      "name": "Dari Webhook?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===== LIB UMUM (dipakai beberapa node Code) =====\nconst WIB = 7 * 3600 * 1000;\nconst NAMA_HARI = ['', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu'];\nconst p2 = n => String(n).padStart(2, '0');\n\n// Pecah waktu (ms epoch) menjadi komponen WIB. dow: 1=Senin ... 7=Minggu\nfunction wibParts(ms) {\n  const d = new Date(ms + WIB);\n  const w = d.getUTCDay();\n  return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), H: d.getUTCHours(), M: d.getUTCMinutes(), dow: w === 0 ? 7 : w };\n}\nconst fmtWib = ms => { const t = wibParts(ms); return `${t.y}-${p2(t.m)}-${p2(t.d)} ${p2(t.H)}:${p2(t.M)}`; };\n\n// 'YYYY-MM-DD HH:mm' (WIB) -> ms epoch; null bila tidak valid (mis. 31 Februari)\nfunction parseWib(s) {\n  const m = String(s || '').trim().match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2})[:.](\\d{2})/);\n  if (!m) return null;\n  const ms = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) - WIB;\n  if (isNaN(ms) || fmtWib(ms) !== `${m[1]}-${p2(m[2])}-${p2(m[3])} ${p2(m[4])}:${m[5]}`) return null;\n  return ms;\n}\n// 'H:mm' / 'HH.mm' -> 'HH:mm'; null bila tidak valid\nfunction parseJam(s) {\n  const m = String(s || '').trim().match(/^(\\d{1,2})[:.](\\d{2})(?::\\d{2})?$/);\n  if (!m || +m[1] > 23 || +m[2] > 59) return null;\n  return p2(m[1]) + ':' + m[2];\n}\n// Ambil jam 'HH:mm' dari nilai pertama yang terbaca: '10', '10.00', '10:00', '16:30:00', '2026-12-09 16:00'\nfunction ambilJam(...vals) {\n  for (const v of vals) {\n    if (v === null || v === undefined || v === '') continue;\n    const s = String(v).trim();\n    let m = s.match(/(?:^|[ T])(\\d{1,2})[:.](\\d{2})(?::\\d{2})?$/);\n    if (m && +m[1] <= 23 && +m[2] <= 59) return p2(m[1]) + ':' + m[2];\n    m = s.match(/^(\\d{1,2})$/);\n    if (m && +m[1] <= 23) return p2(m[1]) + ':00';\n  }\n  return null;\n}\n// Label tanggal-jam singkat, mis. 'Rabu 09-12 16:00'\nconst labelWaktu = ms => { const t = wibParts(ms); return `${NAMA_HARI[t.dow]} ${p2(t.d)}-${p2(t.m)} ${p2(t.H)}:${p2(t.M)}`; };\n// daftar hari (array / '1,2,3') -> array unik terurut 1..7; kosong = setiap hari\nfunction normHari(h) {\n  const a = (Array.isArray(h) ? h : String(h ?? '').split(',')).map(x => Number(String(x).trim())).filter(x => Number.isInteger(x) && x >= 1 && x <= 7);\n  const u = [...new Set(a)].sort((x, y) => x - y);\n  return u.length ? u : [1, 2, 3, 4, 5, 6, 7];\n}\nfunction labelHari(hari) {\n  const s = hari.join(',');\n  if (s === '1,2,3,4,5,6,7') return 'setiap hari';\n  if (s === '1,2,3,4,5') return 'Senin–Jumat';\n  if (s === '6,7') return 'Sabtu–Minggu';\n  return hari.map(x => NAMA_HARI[x]).join(', ');\n}\n// Kemunculan berikutnya (jam 'HH:mm' WIB, pada hari tertentu) yang > afterMs\nfunction nextRun(jam, hari, afterMs) {\n  const [H, M] = jam.split(':').map(Number);\n  const t = wibParts(afterMs);\n  for (let i = 0; i <= 8; i++) {\n    const ms = Date.UTC(t.y, t.m - 1, t.d + i, H, M) - WIB;\n    if (ms > afterMs && hari.includes(wibParts(ms).dow)) return ms;\n  }\n  return null;\n}\n\n// ---- SQL aman: semua teks dikirim sebagai literal hex utf8mb4 ----\n// Tidak ada kutip/titik koma/$/{{ }} mentah di SQL -> kebal injeksi & aman untuk node MySQL n8n\nfunction hexUtf8(s) {\n  s = String(s).replace(/[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?<![\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]/g, '\\uFFFD');\n  let h = '';\n  for (const ch of s) {\n    const c = ch.codePointAt(0);\n    const b = c < 0x80 ? [c]\n      : c < 0x800 ? [0xC0 | c >> 6, 0x80 | c & 63]\n      : c < 0x10000 ? [0xE0 | c >> 12, 0x80 | c >> 6 & 63, 0x80 | c & 63]\n      : [0xF0 | c >> 18, 0x80 | c >> 12 & 63, 0x80 | c >> 6 & 63, 0x80 | c & 63];\n    for (const x of b) h += x.toString(16).padStart(2, '0');\n  }\n  return h;\n}\nconst sq = s => (s === null || s === undefined) ? 'NULL' : `_utf8mb4 X'${hexUtf8(s)}'`;\nconst sInt = n => { const v = Number(n); if (!Number.isInteger(v) || v <= 0) throw new Error('id tidak valid'); return String(v); };\n\n// Hasil kolom JSON dari MySQL bisa berupa objek atau string\nfunction arrJson(v) {\n  if (v === null || v === undefined) return [];\n  if (typeof v === 'string') { try { v = JSON.parse(v); } catch (e) { return []; } }\n  return Array.isArray(v) ? v.filter(x => x !== null) : [];\n}\n\n// Query konteks: 1 baris berisi riwayat, pengingat aktif, catatan relevan, catatan terbaru, pelajaran\nfunction sqlKonteks(userId, teks) {\n  const U = sq(userId);\n  const Q = sq(String(teks).slice(0, 300));\n  return [\n    'SELECT',\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'role',role,'pesan',pesan)) FROM (SELECT id,role,pesan FROM chat_history WHERE user_id=${U} ORDER BY id DESC LIMIT 12) h) AS riwayat,`,\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'pesan',pesan,'pengulangan',pengulangan,'jam',TIME_FORMAT(jam,'%H:%i'),'hari',hari,'aktif',aktif,'next_run',DATE_FORMAT(next_run,'%Y-%m-%d %H:%i'))) FROM (SELECT * FROM reminders WHERE user_id=${U} ORDER BY aktif DESC, next_run LIMIT 40) r) AS reminders,`,\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'jenis',jenis,'judul',judul,'isi',LEFT(isi,700),'tags',tags)) FROM (SELECT id,jenis,judul,isi,tags FROM notes_knowledge WHERE user_id=${U} AND MATCH(judul,isi,tags) AGAINST(${Q} IN NATURAL LANGUAGE MODE) ORDER BY MATCH(judul,isi,tags) AGAINST(${Q} IN NATURAL LANGUAGE MODE) DESC LIMIT 5) n) AS catatan_relevan,`,\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'jenis',jenis,'judul',judul)) FROM (SELECT id,jenis,judul FROM notes_knowledge WHERE user_id=${U} ORDER BY id DESC LIMIT 8) t) AS catatan_terbaru,`,\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'pelajaran',pelajaran)) FROM (SELECT id,pelajaran FROM self_improvement_logs WHERE user_id=${U} AND aktif=1 ORDER BY id DESC LIMIT 15) l) AS pelajaran`,\n  ].join(' ');\n}\n\n// Markdown umum -> format WhatsApp\nfunction formatWa(s) {\n  // Ubah markdown -> format WA, tapi JANGAN sentuh isi blok kode ``` (komentar #, ** dsb. tetap utuh)\n  return String(s || '').split(/(```[\\s\\S]*?```)/g).map((bag, i) => i % 2 ? bag : bag\n    .replace(/\\*\\*(.+?)\\*\\*/gs, '*$1*')\n    .replace(/__(.+?)__/gs, '_$1_')\n    .replace(/~~(.+?)~~/gs, '~$1~')\n    .replace(/^#{1,6}\\s+(.+)$/gm, '*$1*')\n    .replace(/\\n{3,}/g, '\\n\\n')).join('').trim();\n}\nconst potong = (s, n = 3500) => s.length > n ? s.slice(0, n - 2) + '\\n…' : s;\n// ===== AKHIR LIB UMUM =====\n\n// ===== ROUTER: saring pesan masuk dari WAHA =====\nconst CONFIG = $('Konfigurasi').first().json.CONFIG;\nconst raw = $('Konfigurasi').first().json.input;\nconst body = raw.body || raw;\nif (body.event !== 'message') return [];\nconst p = body.payload || {};\nif (p.fromMe) return [];                               // anti-loop: pesan dari bot sendiri\nconst from = String(p.from || '');\nif (!/@(c\\.us|s\\.whatsapp\\.net|lid)$/.test(from)) return []; // abaikan grup, status, channel\nconst info = (p._data && p._data.Info) || {};\nconst kandidat = [from, p.participant, info.Sender, info.SenderAlt, info.Chat]\n  .filter(Boolean).map(x => String(x).split('@')[0].split(':')[0]);\nconst user = CONFIG.USERS.find(u => kandidat.includes(String(u.nomor)) || (u.lid && kandidat.includes(String(u.lid))));\nif (!user) return [];                                  // bukan pengguna terdaftar -> diam\n\nconst messageId = String(p.id || '');\nif (!messageId) return [];\nconst text = String(p.body || '').trim();\nconst base = { userId: user.id, nama: user.nama, chatId: from, messageId };\nif (!text) {\n  return [{ json: { ...base, text: '', balasan: p.hasMedia\n    ? '🙏 Maaf, saat ini aku baru bisa membaca pesan *teks*. Tolong ketik pesannya ya.'\n    : '🙏 Pesan kosong. Coba ketik lagi ya.' } }];\n}\nreturn [{ json: { ...base, text: text.slice(0, 4000), balasan: null,\n  sqlKonteks: sqlKonteks(user.id, text) + `, (SELECT COUNT(*) FROM processed_messages WHERE message_id=${sq(messageId)}) AS sudah` } }];\n"
+      },
+      "id": "24c7a948-bbb0-4603-9f0c-b0f54525663b",
+      "name": "Router",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cad38bd2-ed1d-4356-84b4-946a3d39ece5",
+              "leftValue": "={{ !!$json.balasan }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "68cddfb6-67f2-471f-9267-386f281ca665",
+      "name": "Balasan Langsung?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sqlKonteks }}",
+        "options": {}
+      },
+      "id": "f9dd4dbc-1ab2-41e5-96fd-959d134a105f",
+      "name": "Ambil Konteks",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.4,
+      "position": [
+        1100,
+        100
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "CHANGE_ME",
+          "name": "WA Assistant DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===== LIB UMUM (dipakai beberapa node Code) =====\nconst WIB = 7 * 3600 * 1000;\nconst NAMA_HARI = ['', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu'];\nconst p2 = n => String(n).padStart(2, '0');\n\n// Pecah waktu (ms epoch) menjadi komponen WIB. dow: 1=Senin ... 7=Minggu\nfunction wibParts(ms) {\n  const d = new Date(ms + WIB);\n  const w = d.getUTCDay();\n  return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), H: d.getUTCHours(), M: d.getUTCMinutes(), dow: w === 0 ? 7 : w };\n}\nconst fmtWib = ms => { const t = wibParts(ms); return `${t.y}-${p2(t.m)}-${p2(t.d)} ${p2(t.H)}:${p2(t.M)}`; };\n\n// 'YYYY-MM-DD HH:mm' (WIB) -> ms epoch; null bila tidak valid (mis. 31 Februari)\nfunction parseWib(s) {\n  const m = String(s || '').trim().match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2})[:.](\\d{2})/);\n  if (!m) return null;\n  const ms = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) - WIB;\n  if (isNaN(ms) || fmtWib(ms) !== `${m[1]}-${p2(m[2])}-${p2(m[3])} ${p2(m[4])}:${m[5]}`) return null;\n  return ms;\n}\n// 'H:mm' / 'HH.mm' -> 'HH:mm'; null bila tidak valid\nfunction parseJam(s) {\n  const m = String(s || '').trim().match(/^(\\d{1,2})[:.](\\d{2})(?::\\d{2})?$/);\n  if (!m || +m[1] > 23 || +m[2] > 59) return null;\n  return p2(m[1]) + ':' + m[2];\n}\n// Ambil jam 'HH:mm' dari nilai pertama yang terbaca: '10', '10.00', '10:00', '16:30:00', '2026-12-09 16:00'\nfunction ambilJam(...vals) {\n  for (const v of vals) {\n    if (v === null || v === undefined || v === '') continue;\n    const s = String(v).trim();\n    let m = s.match(/(?:^|[ T])(\\d{1,2})[:.](\\d{2})(?::\\d{2})?$/);\n    if (m && +m[1] <= 23 && +m[2] <= 59) return p2(m[1]) + ':' + m[2];\n    m = s.match(/^(\\d{1,2})$/);\n    if (m && +m[1] <= 23) return p2(m[1]) + ':00';\n  }\n  return null;\n}\n// Label tanggal-jam singkat, mis. 'Rabu 09-12 16:00'\nconst labelWaktu = ms => { const t = wibParts(ms); return `${NAMA_HARI[t.dow]} ${p2(t.d)}-${p2(t.m)} ${p2(t.H)}:${p2(t.M)}`; };\n// daftar hari (array / '1,2,3') -> array unik terurut 1..7; kosong = setiap hari\nfunction normHari(h) {\n  const a = (Array.isArray(h) ? h : String(h ?? '').split(',')).map(x => Number(String(x).trim())).filter(x => Number.isInteger(x) && x >= 1 && x <= 7);\n  const u = [...new Set(a)].sort((x, y) => x - y);\n  return u.length ? u : [1, 2, 3, 4, 5, 6, 7];\n}\nfunction labelHari(hari) {\n  const s = hari.join(',');\n  if (s === '1,2,3,4,5,6,7') return 'setiap hari';\n  if (s === '1,2,3,4,5') return 'Senin–Jumat';\n  if (s === '6,7') return 'Sabtu–Minggu';\n  return hari.map(x => NAMA_HARI[x]).join(', ');\n}\n// Kemunculan berikutnya (jam 'HH:mm' WIB, pada hari tertentu) yang > afterMs\nfunction nextRun(jam, hari, afterMs) {\n  const [H, M] = jam.split(':').map(Number);\n  const t = wibParts(afterMs);\n  for (let i = 0; i <= 8; i++) {\n    const ms = Date.UTC(t.y, t.m - 1, t.d + i, H, M) - WIB;\n    if (ms > afterMs && hari.includes(wibParts(ms).dow)) return ms;\n  }\n  return null;\n}\n\n// ---- SQL aman: semua teks dikirim sebagai literal hex utf8mb4 ----\n// Tidak ada kutip/titik koma/$/{{ }} mentah di SQL -> kebal injeksi & aman untuk node MySQL n8n\nfunction hexUtf8(s) {\n  s = String(s).replace(/[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?<![\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]/g, '\\uFFFD');\n  let h = '';\n  for (const ch of s) {\n    const c = ch.codePointAt(0);\n    const b = c < 0x80 ? [c]\n      : c < 0x800 ? [0xC0 | c >> 6, 0x80 | c & 63]\n      : c < 0x10000 ? [0xE0 | c >> 12, 0x80 | c >> 6 & 63, 0x80 | c & 63]\n      : [0xF0 | c >> 18, 0x80 | c >> 12 & 63, 0x80 | c >> 6 & 63, 0x80 | c & 63];\n    for (const x of b) h += x.toString(16).padStart(2, '0');\n  }\n  return h;\n}\nconst sq = s => (s === null || s === undefined) ? 'NULL' : `_utf8mb4 X'${hexUtf8(s)}'`;\nconst sInt = n => { const v = Number(n); if (!Number.isInteger(v) || v <= 0) throw new Error('id tidak valid'); return String(v); };\n\n// Hasil kolom JSON dari MySQL bisa berupa objek atau string\nfunction arrJson(v) {\n  if (v === null || v === undefined) return [];\n  if (typeof v === 'string') { try { v = JSON.parse(v); } catch (e) { return []; } }\n  return Array.isArray(v) ? v.filter(x => x !== null) : [];\n}\n\n// Query konteks: 1 baris berisi riwayat, pengingat aktif, catatan relevan, catatan terbaru, pelajaran\nfunction sqlKonteks(userId, teks) {\n  const U = sq(userId);\n  const Q = sq(String(teks).slice(0, 300));\n  return [\n    'SELECT',\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'role',role,'pesan',pesan)) FROM (SELECT id,role,pesan FROM chat_history WHERE user_id=${U} ORDER BY id DESC LIMIT 12) h) AS riwayat,`,\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'pesan',pesan,'pengulangan',pengulangan,'jam',TIME_FORMAT(jam,'%H:%i'),'hari',hari,'aktif',aktif,'next_run',DATE_FORMAT(next_run,'%Y-%m-%d %H:%i'))) FROM (SELECT * FROM reminders WHERE user_id=${U} ORDER BY aktif DESC, next_run LIMIT 40) r) AS reminders,`,\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'jenis',jenis,'judul',judul,'isi',LEFT(isi,700),'tags',tags)) FROM (SELECT id,jenis,judul,isi,tags FROM notes_knowledge WHERE user_id=${U} AND MATCH(judul,isi,tags) AGAINST(${Q} IN NATURAL LANGUAGE MODE) ORDER BY MATCH(judul,isi,tags) AGAINST(${Q} IN NATURAL LANGUAGE MODE) DESC LIMIT 5) n) AS catatan_relevan,`,\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'jenis',jenis,'judul',judul)) FROM (SELECT id,jenis,judul FROM notes_knowledge WHERE user_id=${U} ORDER BY id DESC LIMIT 8) t) AS catatan_terbaru,`,\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'pelajaran',pelajaran)) FROM (SELECT id,pelajaran FROM self_improvement_logs WHERE user_id=${U} AND aktif=1 ORDER BY id DESC LIMIT 15) l) AS pelajaran`,\n  ].join(' ');\n}\n\n// Markdown umum -> format WhatsApp\nfunction formatWa(s) {\n  // Ubah markdown -> format WA, tapi JANGAN sentuh isi blok kode ``` (komentar #, ** dsb. tetap utuh)\n  return String(s || '').split(/(```[\\s\\S]*?```)/g).map((bag, i) => i % 2 ? bag : bag\n    .replace(/\\*\\*(.+?)\\*\\*/gs, '*$1*')\n    .replace(/__(.+?)__/gs, '_$1_')\n    .replace(/~~(.+?)~~/gs, '~$1~')\n    .replace(/^#{1,6}\\s+(.+)$/gm, '*$1*')\n    .replace(/\\n{3,}/g, '\\n\\n')).join('').trim();\n}\nconst potong = (s, n = 3500) => s.length > n ? s.slice(0, n - 2) + '\\n…' : s;\n// ===== AKHIR LIB UMUM =====\n\n// ===== SIAPKAN PROMPT: susun permintaan Gemini dari pesan + konteks DB =====\nconst CONFIG = $('Konfigurasi').first().json.CONFIG;\nconst r = $('Router').first().json;\nconst k = $input.first().json;\nif (Number(k.sudah) > 0) return [];                    // pesan sudah pernah diproses (webhook ganda)\n\nconst riwayat = arrJson(k.riwayat).sort((a, b) => a.id - b.id);\nconst reminders = arrJson(k.reminders);\nconst relevan = arrJson(k.catatan_relevan);\nconst terbaru = arrJson(k.catatan_terbaru);\nconst pelajaran = arrJson(k.pelajaran);\n\nconst now = Date.now();\nconst t = wibParts(now);\nconst daftar = (arr, f, kosong = '(tidak ada)') => arr.length ? arr.map(f).join('\\n') : kosong;\n\nconst system = `Kamu adalah ${CONFIG.NAMA_BOT}, asisten pribadi WhatsApp milik ${r.nama}. Bahasa Indonesia santai, ringkas, ramah.\nWaktu sekarang: ${NAMA_HARI[t.dow]}, ${fmtWib(now)} WIB (Asia/Jakarta).\n\nKEMAMPUANMU (lakukan lewat daftar \"aksi\" di JSON jawaban):\n- simpan_catatan (jenis: catatan/pengetahuan/ide/tugas; judul singkat; isi lengkap; tags dipisah koma)\n- ubah_catatan / hapus_catatan (pakai id catatan yang ada di konteks)\n- buat_pengingat: pengulangan \"sekali\" -> WAJIB isi \"waktu\" format \"YYYY-MM-DD HH:mm\" WIB (harus di masa depan);\n  pengulangan \"berulang\" -> WAJIB isi \"jam\" format \"HH:mm\" 24 jam (jam 4 sore = \"16:00\", jam 10 siang = \"10:00\") dan \"hari\" (1=Senin..7=Minggu; Senin-Jumat = [1,2,3,4,5]; kosong = setiap hari). Jangan taruh jam di \"waktu\" untuk pengingat berulang.\n  Contoh berulang: {\"tipe\":\"buat_pengingat\",\"pesan\":\"Absen pulang\",\"pengulangan\":\"berulang\",\"jam\":\"16:00\",\"hari\":[1,2,3,4,5]}\n  Contoh sekali:   {\"tipe\":\"buat_pengingat\",\"pesan\":\"Rapat dengan Pak Umam\",\"pengulangan\":\"sekali\",\"waktu\":\"2026-12-09 09:00\"}\n  Sebelum membuat, cek daftar PENGINGAT di bawah: jika pengingat serupa sudah ada (mis. absen berangkat = \"{ABSEN}\"), JANGAN buat baru — beri tahu bahwa sudah ada, atau gunakan ubah_pengingat bila jam/harinya berbeda.\n- ubah_pengingat (id + kolom yang diubah; \"aktif\": false untuk menjeda, true untuk mengaktifkan lagi) / hapus_pengingat (id)\n- catat_pelajaran: bila pengguna mengoreksimu, menyatakan preferensi, atau ada hal yang perlu kamu ingat agar lebih baik ke depan. Tulis pelajaran singkat & umum.\n\nATURAN:\n1. Untuk catatan & pengingat, jawab HANYA dari konteks di bawah — jangan mengarang isinya. Untuk pertanyaan umum boleh pakai pengetahuanmu; bila butuh info terkini (berita, cuaca, harga, jadwal) atau diberi link, gunakan pencarian/baca web bila tersedia dan sebut sumbernya.\n2. Jika pengguna bertanya tentang catatannya, cari di \"Catatan relevan\". Jika tidak ada, katakan belum ada catatan tentang itu.\n3. Waktu relatif (\"besok jam 9\", \"30 menit lagi\", \"Senin depan\") hitung dari waktu sekarang di atas.\n4. Jika data untuk aksi kurang jelas (mis. jam pengingat tidak disebut), TANYAKAN dulu — jangan buat aksi.\n5. Untuk ubah/hapus, hanya pakai id yang tercantum di konteks. Jika ambigu, tanyakan.\n6. \"balasan\" adalah teks yang dikirim ke WhatsApp: format WhatsApp (*tebal*, _miring_), tanpa markdown #/**, maksimal ±1200 karakter. Untuk aksi pengingat, cukup kalimat pengantar singkat (mis. \"Siap, aku catat ya.\") — rincian jadwal ditambahkan otomatis oleh sistem setelah divalidasi, jangan mengulangnya.\n7. Pengingat dengan pesan \"{ABSEN}\" adalah pengingat absen berangkat bawaan (teks acak). Sebut sebagai \"pengingat absen berangkat\".\n8. Jangan menyimpan password, PIN, OTP, atau nomor kartu. Tolak dengan sopan bila diminta.\n\nPELAJARAN DARI INTERAKSI SEBELUMNYA (patuhi):\n${daftar(pelajaran, x => `- ${x.pelajaran}`)}\n\nPENGINGAT (aktif & dijeda):\n${daftar(reminders, x => `- id ${x.id}${Number(x.aktif) ? '' : ' [DIJEDA]'}: \"${x.pesan}\" | ${x.pengulangan === 'sekali' ? 'sekali pada ' + (x.next_run || '-') : 'berulang ' + labelHari(normHari(x.hari)) + ' jam ' + x.jam + (Number(x.aktif) ? ' (berikutnya ' + (x.next_run || '-') + ')' : '')}`)}\n\nCATATAN RELEVAN DENGAN PESAN INI:\n${daftar(relevan, x => `- id ${x.id} [${x.jenis}] ${x.judul}${x.tags ? ' (tags: ' + x.tags + ')' : ''}: ${x.isi}`)}\n\nCATATAN TERBARU (judul saja):\n${daftar(terbaru, x => `- id ${x.id} [${x.jenis}] ${x.judul}`)}`;\n\n// Riwayat -> giliran percakapan (gabungkan role yang berurutan sama)\nconst contents = [];\nfor (const h of riwayat) {\n  const role = h.role === 'bot' ? 'model' : 'user';\n  const last = contents[contents.length - 1];\n  if (last && last.role === role) last.parts[0].text += '\\n' + h.pesan;\n  else contents.push({ role, parts: [{ text: h.pesan }] });\n}\nif (contents.length && contents[contents.length - 1].role === 'user') contents[contents.length - 1].parts[0].text += '\\n' + r.text;\nelse contents.push({ role: 'user', parts: [{ text: r.text }] });\nwhile (contents.length && contents[0].role !== 'user') contents.shift();\n\nconst S = (type, extra = {}) => ({ type, nullable: true, ...extra });\nconst schema = {\n  type: 'object',\n  properties: {\n    balasan: { type: 'string' },\n    aksi: {\n      type: 'array',\n      items: {\n        type: 'object',\n        properties: {\n          tipe: { type: 'string', enum: ['simpan_catatan', 'ubah_catatan', 'hapus_catatan', 'buat_pengingat', 'ubah_pengingat', 'hapus_pengingat', 'catat_pelajaran'] },\n          id: S('integer'),\n          jenis: S('string', { enum: ['catatan', 'pengetahuan', 'ide', 'tugas'] }),\n          judul: S('string'),\n          isi: S('string'),\n          tags: S('string'),\n          pesan: S('string'),\n          pengulangan: S('string', { enum: ['sekali', 'berulang'] }),\n          waktu: S('string'),\n          jam: S('string'),\n          hari: S('array', { items: { type: 'integer' } }),\n          aktif: S('boolean'),\n          pelajaran: S('string'),\n        },\n        required: ['tipe'],\n      },\n    },\n  },\n  required: ['balasan', 'aksi'],\n};\n\n// ===== PROMPT OPENCLAW (MODE_CHAT longgar / murni) =====\nconst MODE = CONFIG.MODE_CHAT === 'murni' ? 'murni' : 'longgar';\nconst PERINTAH = /^\\/(ingat|ingatkan|pengingat|catat|catatan|hapus|ubah|jeda|jadwal|reminder)\\b/i;\nconst pakaiAksi = MODE === 'longgar' || PERINTAH.test(r.text);\nconst potongStr = (s, n) => (s = String(s || ''), s.length > n ? s.slice(0, n) + ' …' : s);\nconst iKem = system.indexOf('KEMAMPUANMU'), iAtur = system.indexOf('ATURAN:'), iKtx = system.indexOf('PELAJARAN DARI');\nif (iKem < 0 || iAtur < 0 || iKtx < 0) throw new Error('struktur prompt berubah');\nconst blokKemampuan = system.slice(iKem, iAtur).trim();\nconst blokKonteks = system.slice(iKtx).trim();\nconst sysChat = `Kamu asisten AI pribadi milik ${r.nama}, diakses lewat WhatsApp. Ngobrol dan bantu seperti asisten AI pada umumnya (Claude, Gemini, ChatGPT): menjawab pertanyaan apa saja, menjelaskan, menulis, coding, brainstorming, terjemahan, analisis, dll.\nJawab selengkap yang dibutuhkan: singkat untuk obrolan ringan, detail bila diminta atau memang perlu. Pakai bahasa yang dipakai pengguna (default Indonesia).\nWaktu sekarang: ${NAMA_HARI[t.dow]}, ${fmtWib(now)} WIB (Asia/Jakarta).\nFormat WhatsApp: *tebal*, _miring_, \\`\\`\\`kode\\`\\`\\`, daftar pakai \"-\" atau angka. Hindari tabel markdown dan heading #.\nBila butuh info terkini (berita, harga, cuaca, jadwal) atau diberi link, kamu boleh membuka web — sebut sumbernya. Jangan mengarang fakta, angka, atau sumber.`;\nconst sysAksi = `\n\n${blokKemampuan}\n\nATURAN AKSI:\n1. Untuk catatan & pengingat, jawab hanya dari konteks di bawah — jangan mengarang isinya.\n2. Waktu relatif (\"besok jam 9\", \"30 menit lagi\", \"Senin depan\") hitung dari waktu sekarang di atas.\n3. Jika data aksi kurang jelas (mis. jam pengingat tidak disebut), TANYAKAN dulu — jangan buat aksi.\n4. Ubah/hapus hanya untuk id yang tercantum di konteks. Jika ambigu, tanyakan.\n5. Untuk aksi pengingat, cukup kalimat pengantar singkat — rincian jadwal ditambahkan otomatis oleh sistem.\n6. Pengingat dengan pesan \"{ABSEN}\" adalah pengingat absen berangkat bawaan; sebut \"pengingat absen berangkat\".\n7. Jangan menyimpan password, PIN, OTP, atau nomor kartu.\n\n${blokKonteks}\n\nFORMAT JAWABAN:\nTulis jawabanmu sebagai teks biasa (boleh panjang). HANYA jika perlu menjalankan aksi di atas, tambahkan di PALING AKHIR satu blok:\n\\`\\`\\`aksi\n[{\"tipe\":\"buat_pengingat\",\"pesan\":\"...\",\"pengulangan\":\"sekali\",\"waktu\":\"YYYY-MM-DD HH:mm\"}]\n\\`\\`\\`\nIsi blok = array JSON objek aksi (kolom: tipe, id, jenis, judul, isi, tags, pesan, pengulangan, waktu, jam, hari, aktif, pelajaran). Tanpa aksi = jangan tulis blok. Jangan menyebut blok ini kepada pengguna.`;\nconst sysMurniInfo = `\n\nCatatan: di mode ini kamu TIDAK bisa membuat pengingat/catatan. Itu hanya lewat perintah, mis. \"/ingat besok jam 7 kasih makan kucing\" atau \"/catat wifi lantai 3 Kantor-Staff\". Bila pengguna tampak ingin membuat pengingat/catatan, jangan mengaku sudah/akan mengingatkan — cukup sarankan perintah itu dengan singkat.`;\nconst sysOpenclaw = sysChat + (pakaiAksi ? sysAksi : sysMurniInfo);\n\n// Format OpenAI (untuk OpenClaw /v1/chat/completions): system + riwayat + pesan baru.\n// Tanpa field \"user\" -> OpenClaw stateless per request; memori tetap dari MySQL (chat_history) seperti alur Gemini.\nconst openclawBody = {\n  model: CONFIG.OPENCLAW_MODEL || 'openclaw/default',\n  temperature: 0.4,\n  messages: [\n    { role: 'system', content: sysOpenclaw },\n    ...contents.map((c, i) => ({ role: c.role === 'model' ? 'assistant' : 'user', content: i === contents.length - 1 ? c.parts[0].text : potongStr(c.parts[0].text, 4000) })),\n  ],\n};\n\nreturn [{ json: {\n  openclawBody, pakaiAksi, modeChat: MODE,\n  geminiBody: {\n    systemInstruction: { parts: [{ text: system }] },\n    contents,\n    generationConfig: { temperature: 0.4, responseMimeType: 'application/json', responseSchema: schema, thinkingConfig: { thinkingBudget: 0 } },\n  },\n  reminders, catatanIds: [...relevan, ...terbaru].map(x => x.id),\n} }];\n"
+      },
+      "id": "14dc7223-adf0-449b-b4c1-56008596a013",
+      "name": "Siapkan Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "aa4cd596-15e6-4718-ad75-57857dd737db",
+              "leftValue": "={{ $('Konfigurasi').first().json.CONFIG.OTAK === 'openclaw' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "60e6be26-fad5-4aa6-951c-a8b617d4acbe",
+      "name": "Pakai OpenClaw?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1430,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Konfigurasi').first().json.CONFIG.OPENCLAW_URL }}/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.openclawBody) }}",
+        "options": {
+          "timeout": 90000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "c9b203d0-cd9f-4053-8b9a-5c4c9c9bf458",
+      "name": "OpenClaw",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        260
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CHANGE_ME",
+          "name": "OpenClaw Gateway"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $('Konfigurasi').first().json.CONFIG.MODELS.agen }}:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.geminiBody) }}",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "b82d27d6-759a-47d9-ac44-caa500ff6931",
+      "name": "Gemini",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        100
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CHANGE_ME",
+          "name": "Gemini API Key"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1176399d-b214-415c-a4c3-134a921dc2e0",
+              "leftValue": "={{ !$json.statusCode || [400, 404, 429, 500, 503, 504].includes(Number($json.statusCode)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "ea04eece-3f0d-4719-accf-e3f1b8dc2567",
+      "name": "Perlu Cadangan?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { geminiBody: $('Siapkan Prompt').first().json.geminiBody } }];"
+      },
+      "id": "dc202586-efdb-49fd-8ad8-64bc5057e718",
+      "name": "Ulang Body",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $('Konfigurasi').first().json.CONFIG.MODELS.cadangan }}:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.geminiBody) }}",
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "01cbb07f-7664-49e5-9bb7-ba0f0ecd17a6",
+      "name": "Gemini Cadangan",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2200,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CHANGE_ME",
+          "name": "Gemini API Key"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===== LIB UMUM (dipakai beberapa node Code) =====\nconst WIB = 7 * 3600 * 1000;\nconst NAMA_HARI = ['', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu'];\nconst p2 = n => String(n).padStart(2, '0');\n\n// Pecah waktu (ms epoch) menjadi komponen WIB. dow: 1=Senin ... 7=Minggu\nfunction wibParts(ms) {\n  const d = new Date(ms + WIB);\n  const w = d.getUTCDay();\n  return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), H: d.getUTCHours(), M: d.getUTCMinutes(), dow: w === 0 ? 7 : w };\n}\nconst fmtWib = ms => { const t = wibParts(ms); return `${t.y}-${p2(t.m)}-${p2(t.d)} ${p2(t.H)}:${p2(t.M)}`; };\n\n// 'YYYY-MM-DD HH:mm' (WIB) -> ms epoch; null bila tidak valid (mis. 31 Februari)\nfunction parseWib(s) {\n  const m = String(s || '').trim().match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2})[:.](\\d{2})/);\n  if (!m) return null;\n  const ms = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) - WIB;\n  if (isNaN(ms) || fmtWib(ms) !== `${m[1]}-${p2(m[2])}-${p2(m[3])} ${p2(m[4])}:${m[5]}`) return null;\n  return ms;\n}\n// 'H:mm' / 'HH.mm' -> 'HH:mm'; null bila tidak valid\nfunction parseJam(s) {\n  const m = String(s || '').trim().match(/^(\\d{1,2})[:.](\\d{2})(?::\\d{2})?$/);\n  if (!m || +m[1] > 23 || +m[2] > 59) return null;\n  return p2(m[1]) + ':' + m[2];\n}\n// Ambil jam 'HH:mm' dari nilai pertama yang terbaca: '10', '10.00', '10:00', '16:30:00', '2026-12-09 16:00'\nfunction ambilJam(...vals) {\n  for (const v of vals) {\n    if (v === null || v === undefined || v === '') continue;\n    const s = String(v).trim();\n    let m = s.match(/(?:^|[ T])(\\d{1,2})[:.](\\d{2})(?::\\d{2})?$/);\n    if (m && +m[1] <= 23 && +m[2] <= 59) return p2(m[1]) + ':' + m[2];\n    m = s.match(/^(\\d{1,2})$/);\n    if (m && +m[1] <= 23) return p2(m[1]) + ':00';\n  }\n  return null;\n}\n// Label tanggal-jam singkat, mis. 'Rabu 09-12 16:00'\nconst labelWaktu = ms => { const t = wibParts(ms); return `${NAMA_HARI[t.dow]} ${p2(t.d)}-${p2(t.m)} ${p2(t.H)}:${p2(t.M)}`; };\n// daftar hari (array / '1,2,3') -> array unik terurut 1..7; kosong = setiap hari\nfunction normHari(h) {\n  const a = (Array.isArray(h) ? h : String(h ?? '').split(',')).map(x => Number(String(x).trim())).filter(x => Number.isInteger(x) && x >= 1 && x <= 7);\n  const u = [...new Set(a)].sort((x, y) => x - y);\n  return u.length ? u : [1, 2, 3, 4, 5, 6, 7];\n}\nfunction labelHari(hari) {\n  const s = hari.join(',');\n  if (s === '1,2,3,4,5,6,7') return 'setiap hari';\n  if (s === '1,2,3,4,5') return 'Senin–Jumat';\n  if (s === '6,7') return 'Sabtu–Minggu';\n  return hari.map(x => NAMA_HARI[x]).join(', ');\n}\n// Kemunculan berikutnya (jam 'HH:mm' WIB, pada hari tertentu) yang > afterMs\nfunction nextRun(jam, hari, afterMs) {\n  const [H, M] = jam.split(':').map(Number);\n  const t = wibParts(afterMs);\n  for (let i = 0; i <= 8; i++) {\n    const ms = Date.UTC(t.y, t.m - 1, t.d + i, H, M) - WIB;\n    if (ms > afterMs && hari.includes(wibParts(ms).dow)) return ms;\n  }\n  return null;\n}\n\n// ---- SQL aman: semua teks dikirim sebagai literal hex utf8mb4 ----\n// Tidak ada kutip/titik koma/$/{{ }} mentah di SQL -> kebal injeksi & aman untuk node MySQL n8n\nfunction hexUtf8(s) {\n  s = String(s).replace(/[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?<![\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]/g, '\\uFFFD');\n  let h = '';\n  for (const ch of s) {\n    const c = ch.codePointAt(0);\n    const b = c < 0x80 ? [c]\n      : c < 0x800 ? [0xC0 | c >> 6, 0x80 | c & 63]\n      : c < 0x10000 ? [0xE0 | c >> 12, 0x80 | c >> 6 & 63, 0x80 | c & 63]\n      : [0xF0 | c >> 18, 0x80 | c >> 12 & 63, 0x80 | c >> 6 & 63, 0x80 | c & 63];\n    for (const x of b) h += x.toString(16).padStart(2, '0');\n  }\n  return h;\n}\nconst sq = s => (s === null || s === undefined) ? 'NULL' : `_utf8mb4 X'${hexUtf8(s)}'`;\nconst sInt = n => { const v = Number(n); if (!Number.isInteger(v) || v <= 0) throw new Error('id tidak valid'); return String(v); };\n\n// Hasil kolom JSON dari MySQL bisa berupa objek atau string\nfunction arrJson(v) {\n  if (v === null || v === undefined) return [];\n  if (typeof v === 'string') { try { v = JSON.parse(v); } catch (e) { return []; } }\n  return Array.isArray(v) ? v.filter(x => x !== null) : [];\n}\n\n// Query konteks: 1 baris berisi riwayat, pengingat aktif, catatan relevan, catatan terbaru, pelajaran\nfunction sqlKonteks(userId, teks) {\n  const U = sq(userId);\n  const Q = sq(String(teks).slice(0, 300));\n  return [\n    'SELECT',\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'role',role,'pesan',pesan)) FROM (SELECT id,role,pesan FROM chat_history WHERE user_id=${U} ORDER BY id DESC LIMIT 12) h) AS riwayat,`,\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'pesan',pesan,'pengulangan',pengulangan,'jam',TIME_FORMAT(jam,'%H:%i'),'hari',hari,'aktif',aktif,'next_run',DATE_FORMAT(next_run,'%Y-%m-%d %H:%i'))) FROM (SELECT * FROM reminders WHERE user_id=${U} ORDER BY aktif DESC, next_run LIMIT 40) r) AS reminders,`,\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'jenis',jenis,'judul',judul,'isi',LEFT(isi,700),'tags',tags)) FROM (SELECT id,jenis,judul,isi,tags FROM notes_knowledge WHERE user_id=${U} AND MATCH(judul,isi,tags) AGAINST(${Q} IN NATURAL LANGUAGE MODE) ORDER BY MATCH(judul,isi,tags) AGAINST(${Q} IN NATURAL LANGUAGE MODE) DESC LIMIT 5) n) AS catatan_relevan,`,\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'jenis',jenis,'judul',judul)) FROM (SELECT id,jenis,judul FROM notes_knowledge WHERE user_id=${U} ORDER BY id DESC LIMIT 8) t) AS catatan_terbaru,`,\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'pelajaran',pelajaran)) FROM (SELECT id,pelajaran FROM self_improvement_logs WHERE user_id=${U} AND aktif=1 ORDER BY id DESC LIMIT 15) l) AS pelajaran`,\n  ].join(' ');\n}\n\n// Markdown umum -> format WhatsApp\nfunction formatWa(s) {\n  // Ubah markdown -> format WA, tapi JANGAN sentuh isi blok kode ``` (komentar #, ** dsb. tetap utuh)\n  return String(s || '').split(/(```[\\s\\S]*?```)/g).map((bag, i) => i % 2 ? bag : bag\n    .replace(/\\*\\*(.+?)\\*\\*/gs, '*$1*')\n    .replace(/__(.+?)__/gs, '_$1_')\n    .replace(/~~(.+?)~~/gs, '~$1~')\n    .replace(/^#{1,6}\\s+(.+)$/gm, '*$1*')\n    .replace(/\\n{3,}/g, '\\n\\n')).join('').trim();\n}\nconst potong = (s, n = 3500) => s.length > n ? s.slice(0, n - 2) + '\\n…' : s;\n// ===== AKHIR LIB UMUM =====\n\n// ===== LIB GEMINI: baca respons HTTP (fullResponse + neverError) & pesan error (format WA) =====\nfunction bacaGemini(j) {\n  if (!j) return { ok: false, status: 0, err: null };\n  if (j.error && j.statusCode === undefined) return { ok: false, status: 0, err: j.error };\n  let body = j.statusCode !== undefined ? j.body : j;\n  if (typeof body === 'string') { try { body = JSON.parse(body); } catch (e) { body = { error: { message: body.slice(0, 300) } }; } }\n  const status = j.statusCode !== undefined ? Number(j.statusCode) : (body && body.error ? Number(body.error.code) || 500 : 200);\n  if (status >= 200 && status < 300 && body && !body.error) return { ok: true, status, data: body };\n  return { ok: false, status, err: (body && body.error) || { message: 'HTTP ' + status } };\n}\nfunction pesanErrorGemini(g, pakaiCadangan) {\n  const e = g.err || {};\n  const raw = JSON.stringify(e);\n  const cad = pakaiCadangan ? ' (model cadangan juga sudah dicoba)' : '';\n  if (g.status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(raw)) {\n    if (/PerDay/i.test(raw)) return `⏳ *Kuota harian Gemini habis*${cad}. Pulih otomatis sekitar pukul 14.00–15.00 WIB. Pengingat tetap berjalan normal.`;\n    const m = raw.match(/\"retryDelay\"\\s*:\\s*\"(\\d+(?:\\.\\d+)?)s\"/);\n    return `⏳ Terlalu banyak permintaan ke Gemini${cad}. Coba lagi sekitar *${m ? Math.max(5, Math.ceil(+m[1])) : 60} detik* lagi.`;\n  }\n  if (g.status === 503 || g.status === 500 || /UNAVAILABLE|overloaded/i.test(raw)) return `⚠️ Server Gemini sedang sibuk${cad}. Coba lagi sebentar lagi ya.`;\n  if (g.status === 400 && /API key|API_KEY/i.test(raw)) return '⚠️ API key Gemini tidak valid. Periksa credential \"Gemini API Key\" di n8n.';\n  if (g.status === 404) return `⚠️ Model Gemini tidak tersedia${cad}. Ganti nama model di node *Konfigurasi* (MODELS).`;\n  if (g.status === 0) return '⚠️ Tidak bisa terhubung ke Gemini (jaringan/timeout). Coba lagi sebentar lagi.';\n  return `⚠️ Gemini mengembalikan error ${g.status || ''}${cad}. ${String(e.message || '').slice(0, 200)}`;\n}\n// ---- OpenClaw (OpenAI-compatible) ----\n// Ubah respons OpenClaw menjadi bentuk yang sama dengan bacaGemini: {ok, status, data:{candidates:[{content:{parts:[{text}]}}]}}\nfunction bacaOpenclaw(j) {\n  if (!j) return { ok: false, status: 0, err: null, sumber: 'openclaw' };\n  if (j.error && j.statusCode === undefined) return { ok: false, status: 0, err: j.error, sumber: 'openclaw' };\n  let body = j.statusCode !== undefined ? j.body : j;\n  if (typeof body === 'string') { try { body = JSON.parse(body); } catch (e) { body = { error: { message: body.slice(0, 300) } }; } }\n  const status = j.statusCode !== undefined ? Number(j.statusCode) : (body && body.error ? 500 : 200);\n  const teks = body && body.choices && body.choices[0] && body.choices[0].message ? String(body.choices[0].message.content || '') : '';\n  if (status >= 200 && status < 300 && teks.trim()) return { ok: true, status, teks, data: { candidates: [{ content: { parts: [{ text: ambilJsonTeks(teks) }] } }] }, sumber: 'openclaw' };\n  return { ok: false, status: status || 0, err: (body && body.error) || { message: 'HTTP ' + status + (teks ? '' : ' (jawaban kosong)') }, sumber: 'openclaw' };\n}\n// Ambil objek JSON pertama dari teks model (buang ```json ... ``` / teks pengantar)\nfunction ambilJsonTeks(t) {\n  t = String(t || '').trim();\n  const f = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (f) t = f[1].trim();\n  if (t.startsWith('{')) return t;\n  const a = t.indexOf('{'), b = t.lastIndexOf('}');\n  return a >= 0 && b > a ? t.slice(a, b + 1) : t;\n}\n// Pisahkan teks balasan & aksi. Mendukung: (1) teks + blok ```aksi [...]``` di akhir, (2) JSON lama {\"balasan\",\"aksi\"}, (3) teks biasa.\nfunction parseBalasanAksi(t) {\n  t = String(t || '').trim();\n  const re = /```aksi\\s*([\\s\\S]*?)```/gi;\n  let m, last = null;\n  while ((m = re.exec(t))) last = m;\n  if (last) {\n    let aksi = [], err = null;\n    try { const v = JSON.parse(last[1].trim()); aksi = Array.isArray(v) ? v : (v && Array.isArray(v.aksi) ? v.aksi : [v]); }\n    catch (e) { err = 'perintah aksi dari AI tidak terbaca'; }\n    return { balasan: (t.slice(0, last.index) + t.slice(last.index + last[0].length)).trim(), aksi, err };\n  }\n  const j = ambilJsonTeks(t);\n  if (/^\\{[\\s\\S]*\"balasan\"[\\s\\S]*\\}$/.test(j)) {\n    try { const v = JSON.parse(j); if (typeof v.balasan === 'string') return { balasan: v.balasan, aksi: Array.isArray(v.aksi) ? v.aksi : [], err: null }; } catch (e) { /* teks biasa */ }\n  }\n  return { balasan: t, aksi: [], err: null };\n}\nfunction pesanErrorOpenclaw(g) {\n  const raw = JSON.stringify(g.err || {});\n  if (g.status === 401 || g.status === 403) return '⚠️ Token OpenClaw ditolak. Periksa credential \"OpenClaw Gateway\" di n8n.';\n  if (g.status === 429 || /quota|rate.?limit/i.test(raw)) return '⏳ Otak AI sedang kena batas kuota. Coba lagi beberapa menit lagi ya. Pengingat tetap berjalan normal.';\n  if (g.status === 0) return '⚠️ Tidak bisa terhubung ke OpenClaw (jaringan/timeout). Coba lagi sebentar lagi.';\n  return `⚠️ OpenClaw mengembalikan error ${g.status || ''}. ${String((g.err || {}).message || '').slice(0, 200)}`;\n}\nconst cadanganDipakai = nama => { try { return !!$(nama).first(); } catch (e) { return false; } };\n// ===== AKHIR LIB GEMINI =====\n\n// ===== PROSES JAWABAN AI: validasi aksi -> SQL (1 transaksi) + teks balasan =====\nconst CONFIG = $('Konfigurasi').first().json.CONFIG;\nconst r = $('Router').first().json;\nconst ctx = $('Siapkan Prompt').first().json;\nconst pakaiOpenclaw = CONFIG.OTAK === 'openclaw';\nconst pakaiCadangan = !pakaiOpenclaw && cadanganDipakai('Gemini Cadangan');\nconst g = pakaiOpenclaw ? bacaOpenclaw($input.first().json) : bacaGemini($input.first().json);\nconst U = sq(r.userId);\nconst now = Date.now();\n\n// Riwayat & penanda pesan selalu disimpan, termasuk saat Gemini gagal\nconst sqlDasar = [\n  `INSERT IGNORE INTO processed_messages (message_id, user_id) VALUES (${sq(r.messageId)}, ${U})`,\n  `INSERT INTO chat_history (user_id, role, pesan) VALUES (${U}, 'user', ${sq(r.text)})`,\n];\nconst BATAS = pakaiOpenclaw ? 12000 : 3500;   // WA mendukung pesan panjang; mode chat boleh panjang\nconst selesai = (balasan, sqlAksi = []) => {\n  balasan = potong(formatWa(balasan), BATAS);\n  const sql = [...sqlDasar, ...sqlAksi, `INSERT INTO chat_history (user_id, role, pesan) VALUES (${U}, 'bot', ${sq(balasan)})`];\n  return [{ json: { chatId: r.chatId, balasan, sql: sql.join(';\\n') + ';' } }];\n};\n\nif (!g.ok) return selesai(pakaiOpenclaw ? pesanErrorOpenclaw(g) : pesanErrorGemini(g, pakaiCadangan));\n\nlet out, errAksi = null;\nif (pakaiOpenclaw) {\n  const pa = parseBalasanAksi(g.teks);\n  const izinAksi = ctx.pakaiAksi !== false;            // mode murni tanpa perintah -> aksi diabaikan\n  out = { balasan: pa.balasan, aksi: izinAksi ? pa.aksi : [] };\n  if (izinAksi && pa.err) errAksi = pa.err;\n  if (!out.balasan && !out.aksi.length) return selesai('⚠️ Maaf, jawabanku tadi kosong. Coba kirim ulang pesannya ya.');\n} else {\n  try {\n    const teks = (g.data.candidates?.[0]?.content?.parts || []).map(x => x.text || '').join('');\n    out = JSON.parse(teks);\n  } catch (e) {\n    return selesai('⚠️ Maaf, jawabanku tadi tidak terbaca. Coba kirim ulang pesannya ya.');\n  }\n}\n\nconst remIds = new Set((ctx.reminders || []).map(x => Number(x.id)));\nconst catIds = new Set((ctx.catatanIds || []).map(Number));\nconst sqlAksi = [], gagal = errAksi ? [errAksi] : [], ok = [];\nconst str = (v, n) => (v === null || v === undefined) ? '' : String(v).trim().slice(0, n);\n\nfor (const a of (Array.isArray(out.aksi) ? out.aksi : []).slice(0, 10)) {\n  try {\n    switch (a.tipe) {\n      case 'simpan_catatan': {\n        const isi = str(a.isi, 5000), judul = str(a.judul, 200) || isi.slice(0, 60);\n        if (!isi) throw new Error('isi catatan kosong');\n        const jenis = ['catatan', 'pengetahuan', 'ide', 'tugas'].includes(a.jenis) ? a.jenis : 'catatan';\n        sqlAksi.push(`INSERT INTO notes_knowledge (user_id, jenis, judul, isi, tags, hash) VALUES (${U}, ${sq(jenis)}, ${sq(judul)}, ${sq(isi)}, ${sq(str(a.tags, 300))}, SHA2(${sq(isi)}, 256)) ON DUPLICATE KEY UPDATE judul=VALUES(judul), tags=VALUES(tags)`);\n        break;\n      }\n      case 'ubah_catatan': {\n        const id = Number(a.id);\n        if (!catIds.has(id)) throw new Error(`catatan id ${a.id} tidak dikenal`);\n        const set = [];\n        if (str(a.judul, 200)) set.push(`judul=${sq(str(a.judul, 200))}`);\n        if (str(a.isi, 5000)) set.push(`isi=${sq(str(a.isi, 5000))}`, `hash=SHA2(${sq(str(a.isi, 5000))}, 256)`);\n        if (a.tags !== null && a.tags !== undefined) set.push(`tags=${sq(str(a.tags, 300))}`);\n        if (['catatan', 'pengetahuan', 'ide', 'tugas'].includes(a.jenis)) set.push(`jenis=${sq(a.jenis)}`);\n        if (!set.length) throw new Error('tidak ada perubahan catatan');\n        sqlAksi.push(`UPDATE notes_knowledge SET ${set.join(', ')} WHERE id=${sInt(id)} AND user_id=${U}`);\n        break;\n      }\n      case 'hapus_catatan': {\n        const id = Number(a.id);\n        if (!catIds.has(id)) throw new Error(`catatan id ${a.id} tidak dikenal`);\n        sqlAksi.push(`DELETE FROM notes_knowledge WHERE id=${sInt(id)} AND user_id=${U}`);\n        break;\n      }\n      case 'buat_pengingat': {\n        const pesan = str(a.pesan, 500);\n        if (!pesan) throw new Error('pesan pengingat kosong');\n        // berulang bila disebut, atau bila ada daftar hari tapi tidak ada tanggal lengkap\n        const berulang = a.pengulangan === 'berulang' || (a.pengulangan !== 'sekali' && Array.isArray(a.hari) && a.hari.length > 0 && !parseWib(a.waktu));\n        if (berulang) {\n          const jam = ambilJam(a.jam, a.waktu);\n          if (!jam) throw new Error(`pengingat \"${pesan}\": jamnya belum jelas (sebutkan jam, mis. 16:00)`);\n          const hari = normHari(a.hari);\n          const kembar = (ctx.reminders || []).find(x => x.pengulangan === 'berulang' && String(x.pesan).trim().toLowerCase() === pesan.toLowerCase() && x.jam === jam && normHari(x.hari).join(',') === hari.join(','));\n          if (kembar) { ok.push(`ℹ️ Pengingat \"${pesan}\" (${labelHari(hari)} ${jam}) sudah ada sebelumnya`); break; }\n          const nr = nextRun(jam, hari, now);\n          sqlAksi.push(`INSERT INTO reminders (user_id, pesan, pengulangan, jam, hari, next_run) VALUES (${U}, ${sq(pesan)}, 'berulang', ${sq(jam + ':00')}, ${sq(hari.join(','))}, ${sq(fmtWib(nr))})`);\n          ok.push(`✅ Pengingat \"${pesan}\" — ${labelHari(hari)} jam ${jam} (pertama: ${labelWaktu(nr)})`);\n        } else {\n          const ms = parseWib(a.waktu);\n          if (!ms) throw new Error(`pengingat \"${pesan}\": waktunya belum jelas (sebutkan tanggal & jam)`);\n          if (ms <= now) throw new Error(`pengingat \"${pesan}\": waktu ${a.waktu} sudah lewat`);\n          sqlAksi.push(`INSERT INTO reminders (user_id, pesan, pengulangan, next_run) VALUES (${U}, ${sq(pesan)}, 'sekali', ${sq(fmtWib(ms))})`);\n          ok.push(`✅ Pengingat \"${pesan}\" — ${labelWaktu(ms)} WIB`);\n        }\n        break;\n      }\n      case 'ubah_pengingat': {\n        const id = Number(a.id);\n        const lama = (ctx.reminders || []).find(x => Number(x.id) === id);\n        if (!lama) throw new Error(`pengingat id ${a.id} tidak dikenal`);\n        const set = [];\n        if (str(a.pesan, 500)) set.push(`pesan=${sq(str(a.pesan, 500))}`);\n        const pengulangan = a.pengulangan || lama.pengulangan;\n        if (pengulangan === 'berulang') {\n          const jam = ambilJam(a.jam, a.waktu, lama.jam);\n          if (!jam) throw new Error(`jam pengingat id ${id} belum jelas`);\n          const hari = (a.hari && a.hari.length) ? normHari(a.hari) : normHari(lama.hari);\n          set.push(`pengulangan='berulang'`, `jam=${sq(jam + ':00')}`, `hari=${sq(hari.join(','))}`, `next_run=${sq(fmtWib(nextRun(jam, hari, now)))}`);\n        } else if (a.waktu) {\n          const ms = parseWib(a.waktu);\n          if (!ms || ms <= now) throw new Error(`waktu \"${a.waktu}\" tidak valid / sudah lewat`);\n          set.push(`pengulangan='sekali'`, `next_run=${sq(fmtWib(ms))}`);\n        }\n        if (a.aktif === true || a.aktif === false) set.push(`aktif=${a.aktif ? 1 : 0}`);\n        if (!set.length) throw new Error('tidak ada perubahan pengingat');\n        sqlAksi.push(`UPDATE reminders SET ${set.join(', ')} WHERE id=${sInt(id)} AND user_id=${U}`);\n        break;\n      }\n      case 'hapus_pengingat': {\n        const id = Number(a.id);\n        if (!remIds.has(id)) throw new Error(`pengingat id ${a.id} tidak dikenal`);\n        sqlAksi.push(`DELETE FROM reminders WHERE id=${sInt(id)} AND user_id=${U}`);\n        break;\n      }\n      case 'catat_pelajaran': {\n        const pel = str(a.pelajaran, 500);\n        if (!pel) throw new Error('pelajaran kosong');\n        sqlAksi.push(`INSERT INTO self_improvement_logs (user_id, pemicu, pelajaran) VALUES (${U}, ${sq(str(r.text, 500))}, ${sq(pel)})`);\n        break;\n      }\n      default:\n        throw new Error(`aksi \"${a.tipe}\" tidak dikenal`);\n    }\n  } catch (e) {\n    gagal.push(e.message);\n  }\n}\n\nlet balasan = str(out.balasan, BATAS) || '👍';\nif (gagal.length && pakaiOpenclaw && !sqlAksi.length && !ok.length && balasan.length > 300) {\n  // Jawaban chat panjang + aksi gagal: pertahankan jawaban, tambahkan peringatan\n  balasan += '\\n\\n⚠️ *Tidak tersimpan:*\\n' + gagal.map(x => '- ' + x).join('\\n');\n} else if (gagal.length) {\n  // Jangan kirim klaim \"sudah dibuat\" dari AI bila ada yang gagal: tampilkan hasil nyata dari kode\n  balasan = [\n    ok.length ? '*Berhasil:*\\n' + ok.join('\\n') : '',\n    '⚠️ *Tidak tersimpan:*\\n' + gagal.map(x => '- ' + x).join('\\n'),\n    'Coba kirim ulang dengan keterangan yang lebih jelas ya.',\n  ].filter(Boolean).join('\\n\\n');\n} else if (ok.length) {\n  balasan += '\\n\\n' + ok.join('\\n');\n}\nreturn selesai(balasan, sqlAksi);\n"
+      },
+      "id": "27e3a409-3c1c-4e98-a6db-5dbc4a369434",
+      "name": "Proses Jawaban",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sql }}",
+        "options": {
+          "queryBatching": "transaction"
+        }
+      },
+      "id": "33010db5-0255-4ea7-9bb4-681f90f27d92",
+      "name": "Simpan",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.4,
+      "position": [
+        2640,
+        100
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "CHANGE_ME",
+          "name": "WA Assistant DB"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===== CEK SIMPAN: bila transaksi DB gagal, beri tahu pengguna (semua perubahan dibatalkan) =====\nconst j = $('Proses Jawaban').first().json;\nconst rows = $input.all().map(i => i.json);\nconst err = rows.find(x => x && (x.error || (x.message !== undefined && x.itemIndex !== undefined)));\nif (!err) return [{ json: { chatId: j.chatId, balasan: j.balasan } }];\nconst msg = String(err.error?.message || err.message || JSON.stringify(err.error || err)).slice(0, 200);\nreturn [{ json: { chatId: j.chatId, balasan: `⚠️ *Gagal menyimpan ke database*, semua perubahan dibatalkan.\\n_${msg}_\\n\\n(Jawaban yang tadinya akan dikirim:)\\n${j.balasan}`.slice(0, 3500) } }];\n"
+      },
+      "id": "d5b984c6-1b60-477d-8445-2635355d559f",
+      "name": "Cek Simpan",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Konfigurasi').first().json.CONFIG.WAHA_URL }}/api/sendText",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ session: $('Konfigurasi').first().json.CONFIG.WAHA_SESSION, chatId: $json.chatId, text: $json.balasan, linkPreview: false }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "253544fa-f923-48a3-826a-c185f0dc9f03",
+      "name": "Kirim Balasan",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3080,
+        100
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CHANGE_ME",
+          "name": "WAHA API Key"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Konfigurasi').first().json.CONFIG.WAHA_URL }}/api/sendText",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ session: $('Konfigurasi').first().json.CONFIG.WAHA_SESSION, chatId: $json.chatId, text: $json.balasan, linkPreview: false }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "2c8c98c0-5c04-400a-9e2b-d79fda4e93e1",
+      "name": "Kirim Langsung",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        -120
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CHANGE_ME",
+          "name": "WAHA API Key"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===== LIB UMUM (dipakai beberapa node Code) =====\nconst WIB = 7 * 3600 * 1000;\nconst NAMA_HARI = ['', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu'];\nconst p2 = n => String(n).padStart(2, '0');\n\n// Pecah waktu (ms epoch) menjadi komponen WIB. dow: 1=Senin ... 7=Minggu\nfunction wibParts(ms) {\n  const d = new Date(ms + WIB);\n  const w = d.getUTCDay();\n  return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), H: d.getUTCHours(), M: d.getUTCMinutes(), dow: w === 0 ? 7 : w };\n}\nconst fmtWib = ms => { const t = wibParts(ms); return `${t.y}-${p2(t.m)}-${p2(t.d)} ${p2(t.H)}:${p2(t.M)}`; };\n\n// 'YYYY-MM-DD HH:mm' (WIB) -> ms epoch; null bila tidak valid (mis. 31 Februari)\nfunction parseWib(s) {\n  const m = String(s || '').trim().match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2})[:.](\\d{2})/);\n  if (!m) return null;\n  const ms = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) - WIB;\n  if (isNaN(ms) || fmtWib(ms) !== `${m[1]}-${p2(m[2])}-${p2(m[3])} ${p2(m[4])}:${m[5]}`) return null;\n  return ms;\n}\n// 'H:mm' / 'HH.mm' -> 'HH:mm'; null bila tidak valid\nfunction parseJam(s) {\n  const m = String(s || '').trim().match(/^(\\d{1,2})[:.](\\d{2})(?::\\d{2})?$/);\n  if (!m || +m[1] > 23 || +m[2] > 59) return null;\n  return p2(m[1]) + ':' + m[2];\n}\n// Ambil jam 'HH:mm' dari nilai pertama yang terbaca: '10', '10.00', '10:00', '16:30:00', '2026-12-09 16:00'\nfunction ambilJam(...vals) {\n  for (const v of vals) {\n    if (v === null || v === undefined || v === '') continue;\n    const s = String(v).trim();\n    let m = s.match(/(?:^|[ T])(\\d{1,2})[:.](\\d{2})(?::\\d{2})?$/);\n    if (m && +m[1] <= 23 && +m[2] <= 59) return p2(m[1]) + ':' + m[2];\n    m = s.match(/^(\\d{1,2})$/);\n    if (m && +m[1] <= 23) return p2(m[1]) + ':00';\n  }\n  return null;\n}\n// Label tanggal-jam singkat, mis. 'Rabu 09-12 16:00'\nconst labelWaktu = ms => { const t = wibParts(ms); return `${NAMA_HARI[t.dow]} ${p2(t.d)}-${p2(t.m)} ${p2(t.H)}:${p2(t.M)}`; };\n// daftar hari (array / '1,2,3') -> array unik terurut 1..7; kosong = setiap hari\nfunction normHari(h) {\n  const a = (Array.isArray(h) ? h : String(h ?? '').split(',')).map(x => Number(String(x).trim())).filter(x => Number.isInteger(x) && x >= 1 && x <= 7);\n  const u = [...new Set(a)].sort((x, y) => x - y);\n  return u.length ? u : [1, 2, 3, 4, 5, 6, 7];\n}\nfunction labelHari(hari) {\n  const s = hari.join(',');\n  if (s === '1,2,3,4,5,6,7') return 'setiap hari';\n  if (s === '1,2,3,4,5') return 'Senin–Jumat';\n  if (s === '6,7') return 'Sabtu–Minggu';\n  return hari.map(x => NAMA_HARI[x]).join(', ');\n}\n// Kemunculan berikutnya (jam 'HH:mm' WIB, pada hari tertentu) yang > afterMs\nfunction nextRun(jam, hari, afterMs) {\n  const [H, M] = jam.split(':').map(Number);\n  const t = wibParts(afterMs);\n  for (let i = 0; i <= 8; i++) {\n    const ms = Date.UTC(t.y, t.m - 1, t.d + i, H, M) - WIB;\n    if (ms > afterMs && hari.includes(wibParts(ms).dow)) return ms;\n  }\n  return null;\n}\n\n// ---- SQL aman: semua teks dikirim sebagai literal hex utf8mb4 ----\n// Tidak ada kutip/titik koma/$/{{ }} mentah di SQL -> kebal injeksi & aman untuk node MySQL n8n\nfunction hexUtf8(s) {\n  s = String(s).replace(/[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?<![\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]/g, '\\uFFFD');\n  let h = '';\n  for (const ch of s) {\n    const c = ch.codePointAt(0);\n    const b = c < 0x80 ? [c]\n      : c < 0x800 ? [0xC0 | c >> 6, 0x80 | c & 63]\n      : c < 0x10000 ? [0xE0 | c >> 12, 0x80 | c >> 6 & 63, 0x80 | c & 63]\n      : [0xF0 | c >> 18, 0x80 | c >> 12 & 63, 0x80 | c >> 6 & 63, 0x80 | c & 63];\n    for (const x of b) h += x.toString(16).padStart(2, '0');\n  }\n  return h;\n}\nconst sq = s => (s === null || s === undefined) ? 'NULL' : `_utf8mb4 X'${hexUtf8(s)}'`;\nconst sInt = n => { const v = Number(n); if (!Number.isInteger(v) || v <= 0) throw new Error('id tidak valid'); return String(v); };\n\n// Hasil kolom JSON dari MySQL bisa berupa objek atau string\nfunction arrJson(v) {\n  if (v === null || v === undefined) return [];\n  if (typeof v === 'string') { try { v = JSON.parse(v); } catch (e) { return []; } }\n  return Array.isArray(v) ? v.filter(x => x !== null) : [];\n}\n\n// Query konteks: 1 baris berisi riwayat, pengingat aktif, catatan relevan, catatan terbaru, pelajaran\nfunction sqlKonteks(userId, teks) {\n  const U = sq(userId);\n  const Q = sq(String(teks).slice(0, 300));\n  return [\n    'SELECT',\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'role',role,'pesan',pesan)) FROM (SELECT id,role,pesan FROM chat_history WHERE user_id=${U} ORDER BY id DESC LIMIT 12) h) AS riwayat,`,\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'pesan',pesan,'pengulangan',pengulangan,'jam',TIME_FORMAT(jam,'%H:%i'),'hari',hari,'aktif',aktif,'next_run',DATE_FORMAT(next_run,'%Y-%m-%d %H:%i'))) FROM (SELECT * FROM reminders WHERE user_id=${U} ORDER BY aktif DESC, next_run LIMIT 40) r) AS reminders,`,\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'jenis',jenis,'judul',judul,'isi',LEFT(isi,700),'tags',tags)) FROM (SELECT id,jenis,judul,isi,tags FROM notes_knowledge WHERE user_id=${U} AND MATCH(judul,isi,tags) AGAINST(${Q} IN NATURAL LANGUAGE MODE) ORDER BY MATCH(judul,isi,tags) AGAINST(${Q} IN NATURAL LANGUAGE MODE) DESC LIMIT 5) n) AS catatan_relevan,`,\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'jenis',jenis,'judul',judul)) FROM (SELECT id,jenis,judul FROM notes_knowledge WHERE user_id=${U} ORDER BY id DESC LIMIT 8) t) AS catatan_terbaru,`,\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'pelajaran',pelajaran)) FROM (SELECT id,pelajaran FROM self_improvement_logs WHERE user_id=${U} AND aktif=1 ORDER BY id DESC LIMIT 15) l) AS pelajaran`,\n  ].join(' ');\n}\n\n// Markdown umum -> format WhatsApp\nfunction formatWa(s) {\n  // Ubah markdown -> format WA, tapi JANGAN sentuh isi blok kode ``` (komentar #, ** dsb. tetap utuh)\n  return String(s || '').split(/(```[\\s\\S]*?```)/g).map((bag, i) => i % 2 ? bag : bag\n    .replace(/\\*\\*(.+?)\\*\\*/gs, '*$1*')\n    .replace(/__(.+?)__/gs, '_$1_')\n    .replace(/~~(.+?)~~/gs, '~$1~')\n    .replace(/^#{1,6}\\s+(.+)$/gm, '*$1*')\n    .replace(/\\n{3,}/g, '\\n\\n')).join('').trim();\n}\nconst potong = (s, n = 3500) => s.length > n ? s.slice(0, n - 2) + '\\n…' : s;\n// ===== AKHIR LIB UMUM =====\n\n// ===== SIAPKAN CEK PENGINGAT: query pengingat yang jatuh tempo (waktu WIB dihitung di n8n) =====\nconst now = fmtWib(Date.now());\nreturn [{ json: { sql: `SELECT id, user_id, pesan, pengulangan, TIME_FORMAT(jam,'%H:%i') AS jam, hari, DATE_FORMAT(next_run,'%Y-%m-%d %H:%i') AS next_run FROM reminders WHERE aktif=1 AND (next_run IS NULL OR next_run <= ${sq(now)}) ORDER BY next_run LIMIT 50` } }];\n"
+      },
+      "id": "84b8b9f7-7f8d-4795-b4de-c3d40e30648d",
+      "name": "Siapkan Cek Pengingat",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sql }}",
+        "options": {}
+      },
+      "id": "2712c768-c4cb-460c-a974-58f2b74e4f09",
+      "name": "Ambil Pengingat",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.4,
+      "position": [
+        880,
+        400
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "CHANGE_ME",
+          "name": "WA Assistant DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===== LIB UMUM (dipakai beberapa node Code) =====\nconst WIB = 7 * 3600 * 1000;\nconst NAMA_HARI = ['', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu'];\nconst p2 = n => String(n).padStart(2, '0');\n\n// Pecah waktu (ms epoch) menjadi komponen WIB. dow: 1=Senin ... 7=Minggu\nfunction wibParts(ms) {\n  const d = new Date(ms + WIB);\n  const w = d.getUTCDay();\n  return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), H: d.getUTCHours(), M: d.getUTCMinutes(), dow: w === 0 ? 7 : w };\n}\nconst fmtWib = ms => { const t = wibParts(ms); return `${t.y}-${p2(t.m)}-${p2(t.d)} ${p2(t.H)}:${p2(t.M)}`; };\n\n// 'YYYY-MM-DD HH:mm' (WIB) -> ms epoch; null bila tidak valid (mis. 31 Februari)\nfunction parseWib(s) {\n  const m = String(s || '').trim().match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2})[:.](\\d{2})/);\n  if (!m) return null;\n  const ms = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) - WIB;\n  if (isNaN(ms) || fmtWib(ms) !== `${m[1]}-${p2(m[2])}-${p2(m[3])} ${p2(m[4])}:${m[5]}`) return null;\n  return ms;\n}\n// 'H:mm' / 'HH.mm' -> 'HH:mm'; null bila tidak valid\nfunction parseJam(s) {\n  const m = String(s || '').trim().match(/^(\\d{1,2})[:.](\\d{2})(?::\\d{2})?$/);\n  if (!m || +m[1] > 23 || +m[2] > 59) return null;\n  return p2(m[1]) + ':' + m[2];\n}\n// Ambil jam 'HH:mm' dari nilai pertama yang terbaca: '10', '10.00', '10:00', '16:30:00', '2026-12-09 16:00'\nfunction ambilJam(...vals) {\n  for (const v of vals) {\n    if (v === null || v === undefined || v === '') continue;\n    const s = String(v).trim();\n    let m = s.match(/(?:^|[ T])(\\d{1,2})[:.](\\d{2})(?::\\d{2})?$/);\n    if (m && +m[1] <= 23 && +m[2] <= 59) return p2(m[1]) + ':' + m[2];\n    m = s.match(/^(\\d{1,2})$/);\n    if (m && +m[1] <= 23) return p2(m[1]) + ':00';\n  }\n  return null;\n}\n// Label tanggal-jam singkat, mis. 'Rabu 09-12 16:00'\nconst labelWaktu = ms => { const t = wibParts(ms); return `${NAMA_HARI[t.dow]} ${p2(t.d)}-${p2(t.m)} ${p2(t.H)}:${p2(t.M)}`; };\n// daftar hari (array / '1,2,3') -> array unik terurut 1..7; kosong = setiap hari\nfunction normHari(h) {\n  const a = (Array.isArray(h) ? h : String(h ?? '').split(',')).map(x => Number(String(x).trim())).filter(x => Number.isInteger(x) && x >= 1 && x <= 7);\n  const u = [...new Set(a)].sort((x, y) => x - y);\n  return u.length ? u : [1, 2, 3, 4, 5, 6, 7];\n}\nfunction labelHari(hari) {\n  const s = hari.join(',');\n  if (s === '1,2,3,4,5,6,7') return 'setiap hari';\n  if (s === '1,2,3,4,5') return 'Senin–Jumat';\n  if (s === '6,7') return 'Sabtu–Minggu';\n  return hari.map(x => NAMA_HARI[x]).join(', ');\n}\n// Kemunculan berikutnya (jam 'HH:mm' WIB, pada hari tertentu) yang > afterMs\nfunction nextRun(jam, hari, afterMs) {\n  const [H, M] = jam.split(':').map(Number);\n  const t = wibParts(afterMs);\n  for (let i = 0; i <= 8; i++) {\n    const ms = Date.UTC(t.y, t.m - 1, t.d + i, H, M) - WIB;\n    if (ms > afterMs && hari.includes(wibParts(ms).dow)) return ms;\n  }\n  return null;\n}\n\n// ---- SQL aman: semua teks dikirim sebagai literal hex utf8mb4 ----\n// Tidak ada kutip/titik koma/$/{{ }} mentah di SQL -> kebal injeksi & aman untuk node MySQL n8n\nfunction hexUtf8(s) {\n  s = String(s).replace(/[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?<![\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]/g, '\\uFFFD');\n  let h = '';\n  for (const ch of s) {\n    const c = ch.codePointAt(0);\n    const b = c < 0x80 ? [c]\n      : c < 0x800 ? [0xC0 | c >> 6, 0x80 | c & 63]\n      : c < 0x10000 ? [0xE0 | c >> 12, 0x80 | c >> 6 & 63, 0x80 | c & 63]\n      : [0xF0 | c >> 18, 0x80 | c >> 12 & 63, 0x80 | c >> 6 & 63, 0x80 | c & 63];\n    for (const x of b) h += x.toString(16).padStart(2, '0');\n  }\n  return h;\n}\nconst sq = s => (s === null || s === undefined) ? 'NULL' : `_utf8mb4 X'${hexUtf8(s)}'`;\nconst sInt = n => { const v = Number(n); if (!Number.isInteger(v) || v <= 0) throw new Error('id tidak valid'); return String(v); };\n\n// Hasil kolom JSON dari MySQL bisa berupa objek atau string\nfunction arrJson(v) {\n  if (v === null || v === undefined) return [];\n  if (typeof v === 'string') { try { v = JSON.parse(v); } catch (e) { return []; } }\n  return Array.isArray(v) ? v.filter(x => x !== null) : [];\n}\n\n// Query konteks: 1 baris berisi riwayat, pengingat aktif, catatan relevan, catatan terbaru, pelajaran\nfunction sqlKonteks(userId, teks) {\n  const U = sq(userId);\n  const Q = sq(String(teks).slice(0, 300));\n  return [\n    'SELECT',\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'role',role,'pesan',pesan)) FROM (SELECT id,role,pesan FROM chat_history WHERE user_id=${U} ORDER BY id DESC LIMIT 12) h) AS riwayat,`,\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'pesan',pesan,'pengulangan',pengulangan,'jam',TIME_FORMAT(jam,'%H:%i'),'hari',hari,'aktif',aktif,'next_run',DATE_FORMAT(next_run,'%Y-%m-%d %H:%i'))) FROM (SELECT * FROM reminders WHERE user_id=${U} ORDER BY aktif DESC, next_run LIMIT 40) r) AS reminders,`,\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'jenis',jenis,'judul',judul,'isi',LEFT(isi,700),'tags',tags)) FROM (SELECT id,jenis,judul,isi,tags FROM notes_knowledge WHERE user_id=${U} AND MATCH(judul,isi,tags) AGAINST(${Q} IN NATURAL LANGUAGE MODE) ORDER BY MATCH(judul,isi,tags) AGAINST(${Q} IN NATURAL LANGUAGE MODE) DESC LIMIT 5) n) AS catatan_relevan,`,\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'jenis',jenis,'judul',judul)) FROM (SELECT id,jenis,judul FROM notes_knowledge WHERE user_id=${U} ORDER BY id DESC LIMIT 8) t) AS catatan_terbaru,`,\n    `(SELECT JSON_ARRAYAGG(JSON_OBJECT('id',id,'pelajaran',pelajaran)) FROM (SELECT id,pelajaran FROM self_improvement_logs WHERE user_id=${U} AND aktif=1 ORDER BY id DESC LIMIT 15) l) AS pelajaran`,\n  ].join(' ');\n}\n\n// Markdown umum -> format WhatsApp\nfunction formatWa(s) {\n  // Ubah markdown -> format WA, tapi JANGAN sentuh isi blok kode ``` (komentar #, ** dsb. tetap utuh)\n  return String(s || '').split(/(```[\\s\\S]*?```)/g).map((bag, i) => i % 2 ? bag : bag\n    .replace(/\\*\\*(.+?)\\*\\*/gs, '*$1*')\n    .replace(/__(.+?)__/gs, '_$1_')\n    .replace(/~~(.+?)~~/gs, '~$1~')\n    .replace(/^#{1,6}\\s+(.+)$/gm, '*$1*')\n    .replace(/\\n{3,}/g, '\\n\\n')).join('').trim();\n}\nconst potong = (s, n = 3500) => s.length > n ? s.slice(0, n - 2) + '\\n…' : s;\n// ===== AKHIR LIB UMUM =====\n\n// ===== PROSES PENGINGAT: tentukan pesan yang dikirim + SQL pembaruan per pengingat =====\nconst CONFIG = $('Konfigurasi').first().json.CONFIG;\nconst now = Date.now();\nconst nowS = fmtWib(now);\nconst TERLAMBAT_MAKS = 3 * 3600 * 1000;   // pengingat berulang yang telat > 3 jam (n8n mati) tidak dikirim, hanya dijadwal ulang\nconst acak = arr => arr[Math.floor(Math.random() * arr.length)];\nconst out = [];\n\nfor (const it of $input.all()) {\n  const x = it.json;\n  if (!x || !x.id) continue;\n  const id = sInt(x.id);\n  const user = CONFIG.USERS.find(u => u.id === x.user_id);\n  const hari = normHari(x.hari);\n\n  // Baru dibuat dengan next_run kosong (mis. data awal schema.sql): hanya hitung jadwal, jangan kirim\n  if (!x.next_run) {\n    const nr = x.pengulangan === 'berulang' && parseJam(x.jam) ? nextRun(parseJam(x.jam), hari, now) : null;\n    out.push({ json: { kirim: false, sql: nr ? `UPDATE reminders SET next_run=${sq(fmtWib(nr))} WHERE id=${id}` : `UPDATE reminders SET aktif=0 WHERE id=${id}` } });\n    continue;\n  }\n  const jadwal = parseWib(x.next_run);\n  const telat = jadwal ? now - jadwal : 0;\n\n  let sql;\n  if (x.pengulangan === 'berulang') {\n    const jam = parseJam(x.jam);\n    const nr = jam ? nextRun(jam, hari, now) : null;\n    sql = nr ? `UPDATE reminders SET next_run=${sq(fmtWib(nr))}, last_sent=${sq(nowS)} WHERE id=${id}` : `UPDATE reminders SET aktif=0 WHERE id=${id}`;\n  } else {\n    sql = `UPDATE reminders SET aktif=0, next_run=NULL, last_sent=${sq(nowS)} WHERE id=${id}`;\n  }\n\n  if (!user || (x.pengulangan === 'berulang' && telat > TERLAMBAT_MAKS)) {\n    out.push({ json: { kirim: false, sql } });\n    continue;\n  }\n  const t = wibParts(now);\n  let pesan = x.pesan === '{ABSEN}'\n    ? acak(CONFIG.ABSEN).replace(/\\{nama\\}/g, user.nama).replace(/\\{hari\\}/g, NAMA_HARI[t.dow])\n    : `⏰ *Pengingat*\\n${x.pesan}`;\n  if (x.pengulangan === 'sekali' && telat > 10 * 60 * 1000) pesan += `\\n\\n_(terlambat, seharusnya ${x.next_run} WIB)_`;\n  out.push({ json: { kirim: true, chatId: `${user.nomor}@c.us`, balasan: pesan, sql } });\n}\nreturn out;\n"
+      },
+      "id": "8615706b-6efc-4c86-a67b-62355bbecc43",
+      "name": "Proses Pengingat",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sql }}",
+        "options": {}
+      },
+      "id": "33601e2a-85e6-4411-b8d0-7bf65650aae7",
+      "name": "Perbarui Jadwal",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.4,
+      "position": [
+        1320,
+        400
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "CHANGE_ME",
+          "name": "WA Assistant DB"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "return $('Proses Pengingat').all().filter(i => i.json.kirim);"
+      },
+      "id": "564dc543-f62f-41ea-a75b-9cada76b6971",
+      "name": "Yang Dikirim",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        400
+      ],
+      "alwaysOutputData": false
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Konfigurasi').first().json.CONFIG.WAHA_URL }}/api/sendText",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ session: $('Konfigurasi').first().json.CONFIG.WAHA_SESSION, chatId: $json.chatId, text: $json.balasan, linkPreview: false }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "6f0651c5-dbff-43cb-b101-c2d4f124973b",
+      "name": "Kirim Pengingat",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1760,
+        400
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CHANGE_ME",
+          "name": "WAHA API Key"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Webhook WAHA": {
+      "main": [
+        [
+          {
+            "node": "Konfigurasi",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tiap Menit": {
+      "main": [
+        [
+          {
+            "node": "Konfigurasi",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Konfigurasi": {
+      "main": [
+        [
+          {
+            "node": "Dari Webhook?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dari Webhook?": {
+      "main": [
+        [
+          {
+            "node": "Router",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Siapkan Cek Pengingat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Router": {
+      "main": [
+        [
+          {
+            "node": "Balasan Langsung?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Balasan Langsung?": {
+      "main": [
+        [
+          {
+            "node": "Kirim Langsung",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ambil Konteks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ambil Konteks": {
+      "main": [
+        [
+          {
+            "node": "Siapkan Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Siapkan Prompt": {
+      "main": [
+        [
+          {
+            "node": "Pakai OpenClaw?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pakai OpenClaw?": {
+      "main": [
+        [
+          {
+            "node": "OpenClaw",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenClaw": {
+      "main": [
+        [
+          {
+            "node": "Proses Jawaban",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini": {
+      "main": [
+        [
+          {
+            "node": "Perlu Cadangan?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Perlu Cadangan?": {
+      "main": [
+        [
+          {
+            "node": "Ulang Body",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Proses Jawaban",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ulang Body": {
+      "main": [
+        [
+          {
+            "node": "Gemini Cadangan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Cadangan": {
+      "main": [
+        [
+          {
+            "node": "Proses Jawaban",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Proses Jawaban": {
+      "main": [
+        [
+          {
+            "node": "Simpan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simpan": {
+      "main": [
+        [
+          {
+            "node": "Cek Simpan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cek Simpan": {
+      "main": [
+        [
+          {
+            "node": "Kirim Balasan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Siapkan Cek Pengingat": {
+      "main": [
+        [
+          {
+            "node": "Ambil Pengingat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ambil Pengingat": {
+      "main": [
+        [
+          {
+            "node": "Proses Pengingat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Proses Pengingat": {
+      "main": [
+        [
+          {
+            "node": "Perbarui Jadwal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Perbarui Jadwal": {
+      "main": [
+        [
+          {
+            "node": "Yang Dikirim",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Yang Dikirim": {
+      "main": [
+        [
+          {
+            "node": "Kirim Pengingat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": true,
+    "timezone": "Asia/Jakarta"
+  },
+  "active": false,
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
